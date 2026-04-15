@@ -3,8 +3,8 @@ import { defineConfig, devices } from '@playwright/test'
 export default defineConfig({
   testDir: './tests',
   timeout: 90_000,         // 90s per test — bot can be slow
-  retries: 1,
-  workers: 1,              // serial — one browser session at a time
+  retries: 0,
+  workers: 2,              // parallel execution across 2 browser sessions
   reporter: [
     ['html', { outputFolder: 'report', open: 'never' }],
     ['list'],

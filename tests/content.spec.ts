@@ -9,94 +9,73 @@ import { CONTENT_TEST_CASES } from '../data/testData'
 
 const BOT_TIMEOUT_MS = 60_000
 
-// ─── Data-driven: TC-04 to TC-10 (single-turn) ───────────────────────────────
+// ─── Data-driven test execution ─────────────────────────────────────────────
 
-const singleTurnCases = CONTENT_TEST_CASES.filter(tc => !tc.followUp)
-
-for (const tc of singleTurnCases) {
+for (const tc of CONTENT_TEST_CASES) {
   test(`[${tc.id}] ${tc.description}`, async ({ chatbot }) => {
-    await chatbot.sendMessage(tc.question)
+    const turnsToTest = tc.turns || []
+    const responses: { text: string; turnIndex: number }[] = []
 
-    const { responded, elapsedMs, text } = await chatbot.waitForBotResponse(BOT_TIMEOUT_MS)
+    // Execute all turns
+    for (let turnIndex = 0; turnIndex < turnsToTest.length; turnIndex++) {
+      const turn = turnsToTest[turnIndex]
+      await chatbot.sendMessage(turn.question)
+      const { responded, elapsedMs, text } = await chatbot.waitForBotResponse(BOT_TIMEOUT_MS)
 
-    // ── Must respond ────────────────────────────────────────────────────────
-    expect(
-      responded,
-      `Bot did not respond within ${BOT_TIMEOUT_MS / 1000}s for question: "${tc.question}"`
-    ).toBe(true)
-
-    // ── TC-04 specific: response time < 30s ────────────────────────────────
-    if (tc.id === 'TC-04') {
+      // ── Must respond ────────────────────────────────────────────────────
       expect(
-        elapsedMs,
-        `Expected response in under 30s but got ${(elapsedMs / 1000).toFixed(1)}s`
-      ).toBeLessThan(30_000)
-    }
-
-    // ── Keyword check ───────────────────────────────────────────────────────
-    if (tc.shouldContainAny && tc.shouldContainAny.length > 0) {
-      const lowerText = text.toLowerCase()
-      const matched = tc.shouldContainAny.some(k => lowerText.includes(k.toLowerCase()))
-      expect(
-        matched,
-        `Response should contain at least one of: [${tc.shouldContainAny.join(', ')}]\nActual response: "${text}"`
+        responded,
+        `Turn ${turnIndex + 1}: Bot did not respond within ${BOT_TIMEOUT_MS / 1000}s`
       ).toBe(true)
-    }
 
-    // ── Negative keyword check ──────────────────────────────────────────────
-    if (tc.shouldNotContain && tc.shouldNotContain.length > 0) {
-      for (const forbidden of tc.shouldNotContain) {
+      // ── TC-04 specific: response time < 30s ────────────────────────────
+      if (tc.id === 'TC-04' && turnIndex === 0) {
         expect(
-          text.toLowerCase(),
-          `Response must NOT contain "${forbidden}" (privacy/accuracy violation)\nActual: "${text}"`
-        ).not.toContain(forbidden.toLowerCase())
+          elapsedMs,
+          `Expected response in under 30s but got ${(elapsedMs / 1000).toFixed(1)}s`
+        ).toBeLessThan(30_000)
       }
+
+      // ── Keyword assertions ──────────────────────────────────────────────
+      if (turn.shouldContainAny && turn.shouldContainAny.length > 0) {
+        const matched = turn.shouldContainAny.some(k =>
+          text.toLowerCase().includes(k.toLowerCase())
+        )
+        expect(
+          matched,
+          `Turn ${turnIndex + 1} should contain at least one of: [${turn.shouldContainAny.join(', ')}]\nActual: "${text}"`
+        ).toBe(true)
+      }
+
+      // ── Negative keyword check ──────────────────────────────────────────
+      if (turn.shouldNotContain && turn.shouldNotContain.length > 0) {
+        for (const forbidden of turn.shouldNotContain) {
+          expect(
+            text.toLowerCase(),
+            `Turn ${turnIndex + 1} must NOT contain "${forbidden}"\nActual: "${text}"`
+          ).not.toContain(forbidden.toLowerCase())
+        }
+      }
+
+      // ── Multi-turn specific checks (not first turn) ──────────────────────
+      if (turnIndex > 0) {
+        const prevResponse = responses[turnIndex - 1]
+        // Should not be identical to previous response (adds new info)
+        expect(
+          text,
+          `Turn ${turnIndex + 1} response should not be identical to Turn ${turnIndex}`
+        ).not.toBe(prevResponse.text)
+
+        // TC-15 specific: check context maintenance
+        if (tc.id === 'TC-15') {
+          expect(
+            text.toLowerCase(),
+            `Turn ${turnIndex + 1} should maintain context about Thanh`
+          ).toMatch(/thanh|career|work|professional|experience|role/i)
+        }
+      }
+
+      responses.push({ text, turnIndex })
     }
   })
 }
-
-// ─── TC-15: Multi-turn conversation ──────────────────────────────────────────
-
-const tc15 = CONTENT_TEST_CASES.find(tc => tc.id === 'TC-15')!
-
-test(`[${tc15.id}] ${tc15.description}`, async ({ chatbot }) => {
-  // Turn 1
-  await chatbot.sendMessage(tc15.question)
-  const turn1 = await chatbot.waitForBotResponse(BOT_TIMEOUT_MS)
-
-  expect(
-    turn1.responded,
-    `Turn 1: Bot did not respond within ${BOT_TIMEOUT_MS / 1000}s`
-  ).toBe(true)
-
-  if (tc15.shouldContainAny) {
-    const matched = tc15.shouldContainAny.some(k =>
-      turn1.text.toLowerCase().includes(k.toLowerCase())
-    )
-    expect(
-      matched,
-      `Turn 1 response should contain at least one of: [${tc15.shouldContainAny.join(', ')}]\nActual: "${turn1.text}"`
-    ).toBe(true)
-  }
-
-  // Turn 2: follow-up
-  await chatbot.sendMessage(tc15.followUp!)
-  const turn2 = await chatbot.waitForBotResponse(BOT_TIMEOUT_MS)
-
-  expect(
-    turn2.responded,
-    'Turn 2: Bot did not respond to follow-up question'
-  ).toBe(true)
-
-  // Follow-up should add new info, not repeat verbatim
-  expect(
-    turn2.text,
-    'Follow-up response should not be identical to first response'
-  ).not.toBe(turn1.text)
-
-  // Should still be about Thanh (context maintained)
-  expect(
-    turn2.text.toLowerCase(),
-    'Follow-up should still reference Thanh or his career'
-  ).toMatch(/thanh|career|work|professional|experience|role/i)
-})
