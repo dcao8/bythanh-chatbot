@@ -19,9 +19,9 @@ prompts:
 evaluateOptions:
   maxConcurrency: 2
 
-# ─── Provider (custom Playwright-based) ─────────────────────
+# ─── Provider (custom API-based) ────────────────────────────
 providers:
-  - id: "file://promptfoo/provider.ts"
+  - id: "file://../../promptfoo/provider.ts"
     config:
       # tsx is needed to run TypeScript provider
       nodeOptions: "--import tsx/esm"

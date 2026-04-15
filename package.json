@@ -9,7 +9,7 @@
     "test:api": "playwright test tests/api.spec.ts --workers=1",
     "test:headed": "playwright test --headed --workers=1",
     "test:report": "playwright show-report",
-    "eval": "promptfoo eval --config promptfooconfig.yaml",
+    "eval": "promptfoo eval --config tests/promptfoo/promptfooconfig.yaml",
     "eval:view": "promptfoo view"
   },
   "devDependencies": {
