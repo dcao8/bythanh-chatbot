@@ -3,7 +3,6 @@ import { APIRequestContext } from '@playwright/test'
 // ─── API Configuration ─────────────────────────────────────────────────────
 export const API_CONFIG = {
   baseUrl: 'https://bythanh.com',
-  threadId: 'thread_hySTbfK5EdwJr7zaYpaYKbaJ',
   timeout: 60_000,
   headers: {
     'accept': '*/*',
@@ -24,8 +23,12 @@ export const API_CONFIG = {
 }
 
 // ─── Send Message to Assistant ────────────────────────────────────────────
-export async function sendMessageToAssistant(request: APIRequestContext, content: string) {
-  const url = `${API_CONFIG.baseUrl}/api/assistants/threads/${API_CONFIG.threadId}/messages`
+export async function sendMessageToAssistant(
+  request: APIRequestContext,
+  content: string,
+  threadId: string
+) {
+  const url = `${API_CONFIG.baseUrl}/api/assistants/threads/${threadId}/messages`
 
   const response = await request.post(url, {
     headers: {
@@ -117,9 +120,29 @@ export async function extractAnswerFromResponse(
   throw lastError || new Error('Failed to extract answer from response')
 }
 
+// ─── Create New Thread ────────────────────────────────────────────────────
+export async function createThread(request: APIRequestContext): Promise<string> {
+  const response = await request.post(`${API_CONFIG.baseUrl}/api/assistants/threads`, {
+    headers: {
+      ...API_CONFIG.headers,
+      'origin': API_CONFIG.baseUrl,
+      'referer': `${API_CONFIG.baseUrl}/`,
+    },
+    data: JSON.stringify({}),
+    timeout: API_CONFIG.timeout,
+  })
+
+  const data = await response.json()
+  return data.threadId
+}
+
 // ─── Combined: Send Message and Extract Answer ────────────────────────────
-export async function askAssistant(request: APIRequestContext, question: string): Promise<string> {
-  const response = await sendMessageToAssistant(request, question)
+export async function askAssistant(
+  request: APIRequestContext,
+  question: string,
+  threadId: string
+): Promise<string> {
+  const response = await sendMessageToAssistant(request, question, threadId)
   const answer = await extractAnswerFromResponse(response)
   return answer
 }

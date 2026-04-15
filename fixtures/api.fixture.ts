@@ -1,22 +1,22 @@
 import { test as base, APIRequestContext } from '@playwright/test'
-import { askAssistant, sendMessageToAssistant, extractAnswerFromResponse } from '../helpers/api.helper'
+import { askAssistant, sendMessageToAssistant, extractAnswerFromResponse, createThread } from '../helpers/api.helper'
 
 // ─── API Client Type ──────────────────────────────────────────────────────
 export class AssistantAPIClient {
-  constructor(private request: APIRequestContext) {}
+  constructor(private request: APIRequestContext, private threadId: string) {}
 
   /**
    * Send a question and get the answer in one go
    */
   async ask(question: string): Promise<string> {
-    return askAssistant(this.request, question)
+    return askAssistant(this.request, question, this.threadId)
   }
 
   /**
    * Send a message and get the raw response (for advanced cases)
    */
   async send(content: string) {
-    return sendMessageToAssistant(this.request, content)
+    return sendMessageToAssistant(this.request, content, this.threadId)
   }
 
   /**
@@ -35,9 +35,11 @@ type APIFixtures = {
 // ─── Fixture Definitions ──────────────────────────────────────────────────
 export const test = base.extend<APIFixtures>({
   assistantApi: async ({ request }, use) => {
-    const client = new AssistantAPIClient(request)
+    // Create a new thread for this test
+    const threadId = await createThread(request)
+    const client = new AssistantAPIClient(request, threadId)
     await use(client)
-    // teardown: nothing special needed
+    // teardown: nothing special needed — thread is isolated per test
   },
 })
 

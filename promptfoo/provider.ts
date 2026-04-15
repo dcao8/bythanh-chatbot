@@ -8,7 +8,7 @@
  */
 
 import { chromium, APIRequestContext } from '@playwright/test'
-import { askAssistant } from '../helpers/api.helper'
+import { askAssistant, createThread } from '../helpers/api.helper'
 
 // ─── API Request Context singleton ────────────────────────────────────────
 // Reuse one request context across all concurrent test cases.
@@ -55,6 +55,8 @@ export default class BythanhChatbotProvider {
       }
 
       const request = await getSharedRequestContext()
+      const threadId = await createThread(request)
+
       const turnResults: Array<{
         turn: number
         question: string
@@ -68,7 +70,7 @@ export default class BythanhChatbotProvider {
         const startTime = Date.now()
 
         try {
-          const answer = await askAssistant(request, turn.question)
+          const answer = await askAssistant(request, turn.question, threadId)
           const latencyMs = Date.now() - startTime
 
           turnResults.push({

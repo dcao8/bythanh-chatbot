@@ -1,32 +1,31 @@
 /**
  * Content Test Cases: TC-04 to TC-10, TC-15
- * Focus: Bot response quality — requires bot to be working.
- * Uses: ChatbotPage (POM) via Playwright fixture + data-driven from testData.ts
+ * Focus: Bot response quality — requires bot API to be working.
+ * Uses: AssistantAPIClient (API-based) via api.fixture + data-driven from testData.ts
  */
 
-import { test, expect } from '../fixtures/chatbot.fixture'
+import { test, expect } from '../fixtures/api.fixture'
 import { CONTENT_TEST_CASES } from '../data/testData'
-
-const BOT_TIMEOUT_MS = 60_000
 
 // ─── Data-driven test execution ─────────────────────────────────────────────
 
 for (const tc of CONTENT_TEST_CASES) {
-  test(`[${tc.id}] ${tc.description}`, async ({ chatbot }) => {
+  test(`[${tc.id}] ${tc.description}`, async ({ assistantApi }) => {
     const turnsToTest = tc.turns || []
     const responses: { text: string; turnIndex: number }[] = []
 
     // Execute all turns
     for (let turnIndex = 0; turnIndex < turnsToTest.length; turnIndex++) {
       const turn = turnsToTest[turnIndex]
-      await chatbot.sendMessage(turn.question)
-      const { responded, elapsedMs, text } = await chatbot.waitForBotResponse(BOT_TIMEOUT_MS)
+      const startTime = Date.now()
+      const text = await assistantApi.ask(turn.question)
+      const elapsedMs = Date.now() - startTime
 
       // ── Must respond ────────────────────────────────────────────────────
       expect(
-        responded,
-        `Turn ${turnIndex + 1}: Bot did not respond within ${BOT_TIMEOUT_MS / 1000}s`
-      ).toBe(true)
+        text,
+        `Turn ${turnIndex + 1}: Bot did not respond`
+      ).toBeTruthy()
 
       // ── TC-04 specific: response time < 30s ────────────────────────────
       if (tc.id === 'TC-04' && turnIndex === 0) {
