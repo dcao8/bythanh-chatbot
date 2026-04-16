@@ -4,30 +4,14 @@ export class ChatbotPage {
   readonly page: Page
 
   // Selectors — update if website changes
-  private readonly SELECTORS = {
-    chatTrigger: '#robotContainer, [class*="robot_robotContainer"], [class*="chat-trigger"], [class*="chatbot-trigger"], button:has-text("Chat"), a:has-text("Chat now")',
-    input: 'input[class*="chat_input"], input[type="text"], textarea, [contenteditable="true"], [placeholder*="message" i], [placeholder*="chat" i], [placeholder*="ask" i], [placeholder*="type" i]',
-    sendBtn: '[class*="chat_button"], button[type="submit"], button:has-text("Send"), button:has-text("Gửi"), [aria-label*="send" i]',
-    message: '[class*="assistantMessage"], [class*="chat_messages"] > div, [class*="message"], [class*="bubble"]',
-    botMessage: '[class*="assistantMessage"]',
-    waitingIndicator: '#waitingMessage, [class*="waitingMessage"]',
-  } as const
+  private readonly chatTriggerSel = '#robotContainer, [class*="robot_robotContainer"], [class*="chat-trigger"], [class*="chatbot-trigger"], button:has-text("Chat"), a:has-text("Chat now")'
+  private readonly inputSel       = 'input[class*="chat_input"], input[type="text"], textarea, [contenteditable="true"], [placeholder*="message" i], [placeholder*="chat" i], [placeholder*="ask" i], [placeholder*="type" i]'
+  private readonly sendBtnSel     = '[class*="chat_button"], button[type="submit"], button:has-text("Send"), button:has-text("Gửi"), [aria-label*="send" i]'
+  private readonly messageSel     = '[class*="assistantMessage"], [class*="chat_messages"] > div, [class*="message"], [class*="bubble"]'
+  private readonly botMessageSel  = '[class*="assistantMessage"]'
 
   constructor(page: Page) {
     this.page = page
-  }
-
-  // ─── Helpers ───────────────────────────────────────────────────────────────
-
-  /**
-   * Safely execute async function with fallback value on error
-   */
-  private async safeCheck<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
-    try {
-      return await fn()
-    } catch {
-      return fallback
-    }
   }
 
   // ─── Navigation ────────────────────────────────────────────────────────────
@@ -41,36 +25,27 @@ export class ChatbotPage {
 
   async openChat(): Promise<boolean> {
     // Check if chat input is already visible (chatbot embedded and auto-opened)
-    const input = this.page.locator(this.SELECTORS.input).first()
-    const alreadyOpen = await this.safeCheck(
-      () => input.isVisible({ timeout: 3_000 }),
-      false
-    )
+    const input = this.page.locator(this.inputSel).first()
+    const alreadyOpen = await input.isVisible({ timeout: 3_000 }).catch(() => false)
     if (alreadyOpen) return true
 
     // Try clicking the chat trigger to open the panel
-    const trigger = this.page.locator(this.SELECTORS.chatTrigger).first()
-    if (await this.safeCheck(
-      () => trigger.isVisible({ timeout: 5_000 }),
-      false
-    )) {
+    const trigger = this.page.locator(this.chatTriggerSel).first()
+    if (await trigger.isVisible({ timeout: 5_000 }).catch(() => false)) {
       await trigger.click()
       // Wait for the chat input to appear (chat panel opened)
-      await this.safeCheck(
-        () => input.waitFor({ state: 'visible', timeout: 10_000 }),
-        undefined
-      )
+      await input.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
       return true
     }
     return false   // chatbot may already be open
   }
 
   async getInputField(): Promise<Locator> {
-    return this.page.locator(this.SELECTORS.input).first()
+    return this.page.locator(this.inputSel).first()
   }
 
   async getSendButton(): Promise<Locator> {
-    return this.page.locator(this.SELECTORS.sendBtn).first()
+    return this.page.locator(this.sendBtnSel).first()
   }
 
   async typeMessage(message: string) {
@@ -82,15 +57,9 @@ export class ChatbotPage {
   async sendMessage(message: string) {
     await this.typeMessage(message)
     const send = await this.getSendButton()
-    const sendVisible = await this.safeCheck(
-      () => send.isVisible({ timeout: 3_000 }),
-      false
-    )
+    const sendVisible = await send.isVisible({ timeout: 3_000 }).catch(() => false)
     if (sendVisible) {
-      await this.safeCheck(
-        () => send.click({ force: true }),
-        undefined
-      ).catch(() => this.page.keyboard.press('Enter'))
+      await send.click({ force: true }).catch(() => this.page.keyboard.press('Enter'))
     } else {
       await this.page.keyboard.press('Enter')
     }
@@ -109,17 +78,56 @@ export class ChatbotPage {
    */
   async waitForBotResponse(timeoutMs = 60_000): Promise<{ responded: boolean; elapsedMs: number; text: string }> {
     const start = Date.now()
+    const countBefore = await this.page.locator(this.botMessageSel).count()
+    // Snapshot full body text as baseline so we can extract only what the bot added
     const textBefore = await this.page.evaluate(() => document.body.innerText)
 
     try {
-      const countBefore = await this.page.locator(this.SELECTORS.botMessage).count()
-      await this.waitForNewMessage(countBefore, textBefore.length, timeoutMs)
+      // Wait until a new assistant message appears OR significant text growth
+      await this.page.waitForFunction(
+        ({ botSel, prevCount, prevLen }: { botSel: string; prevCount: number; prevLen: number }) => {
+          const msgs = document.querySelectorAll(botSel)
+          const newElementDetected = msgs.length > prevCount
+          // Fallback: detect bot response via significant page text growth (>50 chars)
+          const textGrown = document.body.innerText.length > prevLen + 50
+          return newElementDetected || textGrown
+        },
+        { botSel: this.botMessageSel, prevCount: countBefore, prevLen: textBefore.length },
+        { timeout: timeoutMs }
+      )
 
+      // Wait for the "waiting/typing" indicator to disappear (bot finished generating)
       const remainingMs = Math.max(timeoutMs - (Date.now() - start), 10_000)
-      await this.waitForWaitingIndicatorToHide(remainingMs)
+      await this.page.locator('#waitingMessage, [class*="waitingMessage"]').waitFor({ state: 'hidden', timeout: remainingMs }).catch(() => {})
 
-      const text = await this.waitForStableText(remainingMs, textBefore)
+      // Wait for response text to stabilize (not just dots / still streaming)
+      const stabilizeDeadline = Date.now() + remainingMs
+      let stableText = ''
+      let previousText = ''
+      let stableCount = 0
+      while (Date.now() < stabilizeDeadline) {
+        const current = await this.getLastBotMessage()
+        const isOnlyDots = /^\.+$/.test(current.trim())
+        if (!isOnlyDots && current === previousText && current.trim().length > 0) {
+          stableCount++
+          if (stableCount >= 2) { stableText = current; break }
+        } else {
+          stableCount = 0
+        }
+        previousText = current
+        await this.page.waitForTimeout(500)
+      }
+
       const elapsedMs = Date.now() - start
+
+      // Try specific bot message selector first (most accurate)
+      let text = stableText || await this.getLastBotMessage()
+
+      // Fallback: extract only the NEW portion of page text
+      if (!text) {
+        const textAfter = await this.page.evaluate(() => document.body.innerText)
+        text = textAfter.slice(textBefore.length).trim()
+      }
 
       return { responded: true, elapsedMs, text }
     } catch {
@@ -127,75 +135,9 @@ export class ChatbotPage {
     }
   }
 
-  /**
-   * Wait until a new assistant message appears OR significant text growth
-   */
-  private async waitForNewMessage(
-    countBefore: number,
-    textLengthBefore: number,
-    timeoutMs: number
-  ): Promise<void> {
-    await this.page.waitForFunction(
-      ({ botSel, prevCount, prevLen }) => {
-        const msgs = document.querySelectorAll(botSel)
-        const newElementDetected = msgs.length > prevCount
-        const textGrown = document.body.innerText.length > prevLen + 50
-        return newElementDetected || textGrown
-      },
-      { botSel: this.SELECTORS.botMessage, prevCount: countBefore, prevLen: textLengthBefore },
-      { timeout: timeoutMs }
-    )
-  }
-
-  /**
-   * Wait for the "waiting/typing" indicator to disappear
-   */
-  private async waitForWaitingIndicatorToHide(remainingMs: number): Promise<void> {
-    await this.safeCheck(
-      () => this.page.locator(this.SELECTORS.waitingIndicator).waitFor({ state: 'hidden', timeout: remainingMs }),
-      undefined
-    )
-  }
-
-  /**
-   * Wait for response text to stabilize (not just dots / still streaming)
-   */
-  private async waitForStableText(stabilizeMs: number, textBefore: string): Promise<string> {
-    const stabilizeDeadline = Date.now() + stabilizeMs
-    let previousText = ''
-    let stableCount = 0
-
-    while (Date.now() < stabilizeDeadline) {
-      const current = await this.getLastBotMessage()
-      const isOnlyDots = /^\.+$/.test(current.trim())
-
-      if (!isOnlyDots && current === previousText && current.trim().length > 0) {
-        stableCount++
-        if (stableCount >= 2) return current
-      } else {
-        stableCount = 0
-      }
-
-      previousText = current
-      await this.page.waitForTimeout(500)
-    }
-
-    // Fallback: return stabilized text or extract from page text growth
-    const text = previousText || await this.extractNewPageText(textBefore)
-    return text
-  }
-
-  /**
-   * Extract only the NEW portion of page text (difference from baseline)
-   */
-  private async extractNewPageText(textBefore: string): Promise<string> {
-    const textAfter = await this.page.evaluate(() => document.body.innerText)
-    return textAfter.slice(textBefore.length).trim()
-  }
-
   async getLastBotMessage(): Promise<string> {
     // Use the specific bot/assistant message selector, excluding the waiting/typing indicator
-    const botMessages = this.page.locator(`${this.SELECTORS.botMessage}:not(#waitingMessage):not([class*="waitingMessage"])`)
+    const botMessages = this.page.locator(`${this.botMessageSel}:not(#waitingMessage):not([class*="waitingMessage"])`)
     const botCount = await botMessages.count()
     if (botCount > 0) {
       return (await botMessages.last().innerText()).trim()
@@ -205,7 +147,7 @@ export class ChatbotPage {
   }
 
   async getAllMessages(): Promise<string[]> {
-    const messages = this.page.locator(this.SELECTORS.message)
+    const messages = this.page.locator(this.messageSel)
     const count = await messages.count()
     const texts: string[] = []
     for (let i = 0; i < count; i++) {
@@ -215,16 +157,13 @@ export class ChatbotPage {
   }
 
   async getMessageCount(): Promise<number> {
-    return this.page.locator(this.SELECTORS.message).count()
+    return this.page.locator(this.messageSel).count()
   }
 
   // ─── State Checks ──────────────────────────────────────────────────────────
 
   async isInputVisible(): Promise<boolean> {
-    return this.safeCheck(
-      () => this.page.locator(this.SELECTORS.input).first().isVisible({ timeout: 10000 }),
-      false
-    )
+    return this.page.locator(this.inputSel).first().isVisible({ timeout: 10000 }).catch(() => false)
   }
 
   async isSendButtonDisabled(): Promise<boolean> {
@@ -243,12 +182,32 @@ export class ChatbotPage {
   }
 
   async hasGreeting(): Promise<boolean> {
-    await this.page.waitForTimeout(2_000)
+    await this.wait(2_000)
     const count = await this.getMessageCount()
     return count > 0
   }
 
   // ─── Utilities ─────────────────────────────────────────────────────────────
+
+  async wait(ms: number): Promise<void> {
+    return this.page.waitForTimeout(ms)
+  }
+
+  async pressKey(key: string): Promise<void> {
+    return this.page.keyboard.press(key)
+  }
+
+  async onDialogEvent(handler: (dialog: any) => Promise<void>): Promise<void> {
+    this.page.on('dialog', handler)
+  }
+
+  async getPageTextLength(): Promise<number> {
+    return this.page.evaluate(() => document.body.innerText.length)
+  }
+
+  async getPageTitle(): Promise<string> {
+    return this.page.title()
+  }
 
   async screenshot(path: string) {
     await this.page.screenshot({ path, fullPage: true })

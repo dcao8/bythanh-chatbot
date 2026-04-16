@@ -3,7 +3,7 @@ import { APIRequestContext } from '@playwright/test'
 // ─── API Configuration ─────────────────────────────────────────────────────
 export const API_CONFIG = {
   baseUrl: 'https://bythanh.com',
-  timeout: 60_000,
+  timeout: 120_000, // 2 minutes for LLM response generation (increased from 60s for promptfoo eval)
   headers: {
     'accept': '*/*',
     'accept-language': 'en-US,en;q=0.9',
@@ -46,8 +46,8 @@ export async function sendMessageToAssistant(
 // ─── Parse Response and Extract Answer ─────────────────────────────────────
 export async function extractAnswerFromResponse(
   response: Awaited<ReturnType<APIRequestContext['post']>>,
-  maxRetries = 3,
-  retryDelayMs = 500
+  maxRetries = 5,
+  retryDelayMs = 1000
 ) {
   let lastError: Error | null = null
 
@@ -57,6 +57,8 @@ export async function extractAnswerFromResponse(
       const lines = responseText.split('\n').filter(line => line.trim())
 
       let completedEvent: string | null = null
+      let lastMessageEvent: string | null = null
+      const events: string[] = []
 
       for (const line of lines) {
         try {
@@ -67,9 +69,16 @@ export async function extractAnswerFromResponse(
           }
 
           const parsed = JSON.parse(eventData)
+          events.push(parsed.event || 'unknown')
+
+          // Look for completed event first
           if (parsed.event === 'thread.message.completed') {
             completedEvent = eventData
             break
+          }
+          // Fallback: capture last message event (may have partial content)
+          if (parsed.event === 'thread.message.delta' || parsed.event === 'thread.message.created') {
+            lastMessageEvent = eventData
           }
         } catch {
           // Skip non-JSON lines
@@ -77,43 +86,50 @@ export async function extractAnswerFromResponse(
         }
       }
 
-      if (!completedEvent) {
-        // Debug: log what events we got
-        const availableEvents = lines
-          .map(line => {
-            try {
-              const data = line.startsWith('data:') ? line.substring(5).trim() : line
-              const parsed = JSON.parse(data)
-              return parsed.event || 'unknown'
-            } catch {
-              return null
-            }
-          })
-          .filter(Boolean)
+      // Prioritize completed event, fallback to last message event
+      const eventToUse = completedEvent || lastMessageEvent
 
+      if (!eventToUse) {
         const errorMsg =
-          availableEvents.length > 0
-            ? `Expected thread.message.completed but got: ${availableEvents.join(', ')}`
+          events.length > 0
+            ? `[Attempt ${attempt + 1}/${maxRetries}] Expected thread.message.completed but got: ${[...new Set(events)].join(', ')}`
             : 'No events found in response'
 
         throw new Error(errorMsg)
       }
 
-      const eventObj = JSON.parse(completedEvent)
-      const messageContent = eventObj.data.content[0].text.value
-      const answerObj = JSON.parse(messageContent)
+      const eventObj = JSON.parse(eventToUse)
 
+      // Extract message content based on event type
+      let messageContent: string
+
+      if (eventObj.event === 'thread.message.completed') {
+        // Standard case: completed event has full message
+        messageContent = eventObj.data.content[0].text.value
+      } else if (eventObj.event === 'thread.message.delta' && eventObj.data.delta?.text?.value) {
+        // Partial/streaming case: use delta text
+        messageContent = eventObj.data.delta.text.value
+        console.warn(`⚠️ Using partial response (thread.message.delta) - bot may still be generating`)
+      } else if (eventObj.data?.content?.[0]?.text?.value) {
+        // Fallback: try to extract from data structure
+        messageContent = eventObj.data.content[0].text.value
+      } else {
+        throw new Error('Could not extract message content from event')
+      }
+
+      const answerObj = JSON.parse(messageContent)
       return answerObj.answer
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err))
 
-      // If last attempt or error is not about missing event, throw immediately
+      // If last attempt, throw
       if (attempt === maxRetries - 1) {
         throw lastError
       }
 
-      // Wait before retrying
-      await new Promise(resolve => setTimeout(resolve, retryDelayMs))
+      // Exponential backoff: 1s, 2s, 4s, 8s, 16s
+      const exponentialDelay = retryDelayMs * Math.pow(2, attempt)
+      await new Promise(resolve => setTimeout(resolve, exponentialDelay))
     }
   }
 
